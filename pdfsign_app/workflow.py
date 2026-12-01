@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
+from . import secretstore
 from .config import ConfigError, Settings, read_stored_secret
 from .signing import Placement, SignRequest, TokenSigner, fetch_chain, sign_pdf
 from .token import PinSafetyError, PinState, Token, TokenError
@@ -17,8 +18,9 @@ class Cancelled(Exception):
     pass
 
 
-# get_pin(state, reason_stored_secret_not_used) -> PIN/password string, or None to cancel
-PinProvider = Callable[[PinState, "str | None"], "str | None"]
+# get_pin(state, reason_stored_secret_not_used) -> secret, (secret, remember) or None to cancel.
+# remember=True: store it encrypted for this token once the token has ACCEPTED it.
+PinProvider = Callable[[PinState, "str | None"], "str | tuple[str, bool] | None"]
 
 
 @dataclass
@@ -58,28 +60,42 @@ def sign_batch(jobs: list[Job], settings: Settings, get_pin: PinProvider,
         state = tok.pin_state()
         log(state.describe())
 
-        pin, stored, note = None, False, None
+        tid = secretstore.TokenId.of(tok)
+        pin, stored, note, remember, plain = None, False, None, False, False
         if use_stored_pin:
             try:
-                pin = read_stored_secret(settings.secret_type)
+                pin = secretstore.load(tid, settings.secret_type)
+                if pin is None and secretstore.plaintext_present():
+                    pin, plain = read_stored_secret(settings.secret_type), True   # old versions
                 if pin is not None:
                     tok.check_login_allowed(stored_pin=True)
                     stored = True
-                    log(f"Using {settings.secret_word} from credentials.ini")
+                    log(f"Using the stored {settings.secret_word}"
+                        + (" (plain text - will be encrypted)" if plain else " (encrypted)"))
                 else:
-                    note = f"No {settings.secret_word} stored in credentials.ini."
+                    note = f"No {settings.secret_word} stored for this token."
             except (ConfigError, PinSafetyError) as e:
                 pin, note = None, str(e)
                 log(f"Stored {settings.secret_word} not used: {e}")
         if pin is None:
-            pin = get_pin(state, note)
+            ans = get_pin(state, note)
+            pin, remember = ans if isinstance(ans, tuple) else (ans, False)
             if not pin:
                 raise Cancelled(f"Signing cancelled - no {settings.secret_word} was sent to the token.")
 
         tok.login(pin, stored_pin=stored, allow_final_try=allow_final_try,
                   secret_type=settings.secret_type)
-        del pin
         log("Token unlocked.")
+        if (remember and not stored) or plain:      # only after the token accepted it
+            try:
+                where = secretstore.save(tid, settings.secret_type, pin)
+                if plain:
+                    secretstore.remove_plaintext()
+                log(f"{settings.secret_word.capitalize()} stored encrypted for token {tid.serial} "
+                    f"(key in the {where})" + ("; plain-text copy removed" if plain else "") + ".")
+            except Exception as e:  # noqa: BLE001 - signing goes on without storing
+                log(f"Could not store the {settings.secret_word}: {e}")
+        del pin
         signer = TokenSigner(tok, chain)
         results = []
         for n, job in enumerate(jobs, 1):

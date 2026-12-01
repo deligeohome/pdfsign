@@ -12,14 +12,15 @@ import pymupdf
 from PyQt5.QtCore import QElapsedTimer, QObject, QPointF, QRectF, Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (
-    QAction, QApplication, QButtonGroup, QComboBox, QFileDialog, QFormLayout, QGroupBox,
+    QAction, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QPlainTextEdit,
     QPushButton, QRadioButton, QScrollArea, QSpinBox, QSplitter, QVBoxLayout, QWidget,
 )
 
 from .autolocate import LocateOptions, find_locations, select
-from .config import FAILURE_MARKER, ConfigError, load_settings, read_identities
+from .config import FAILURE_MARKER, ConfigError, legacy_warning, load_settings, read_identities
 from .signing import SignRequest, default_output, list_signature_fields, output_suffix
 from .token import PinState, Token, WrongPinError
 from .workflow import Cancelled, Job, sign_batch, sign_with_token
@@ -226,9 +227,24 @@ def ask_pin_dialog(parent, state: PinState, note, word: str = "password") -> str
         if QMessageBox.warning(parent, "Retry counter is low", warn + "\n\nContinue?",
                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return None
-    pin, ok = QInputDialog.getText(parent, f"Digital Signature {word}",
-                                   msg + f"\nEnter the Digital Signature {word}:", QLineEdit.Password)
-    return pin if ok and pin else None
+    dlg = QDialog(parent)
+    dlg.setWindowTitle(f"Digital Signature {word}")
+    lay = QVBoxLayout(dlg)
+    lab = QLabel(msg + f"\nEnter the Digital Signature {word}:")
+    lab.setWordWrap(True)
+    edit = QLineEdit()
+    edit.setEchoMode(QLineEdit.Password)
+    remember = QCheckBox(f"Remember for this token (stored encrypted, only after the token accepts it)")
+    remember.setChecked(True)
+    bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    bb.accepted.connect(dlg.accept)
+    bb.rejected.connect(dlg.reject)
+    for w in (lab, edit, remember, bb):
+        lay.addWidget(w)
+    dlg.setMinimumWidth(460)
+    if dlg.exec_() != QDialog.Accepted or not edit.text():
+        return None
+    return edit.text(), remember.isChecked()
 
 
 # ---------------------------------------------------------------------- main window
@@ -247,6 +263,8 @@ class MainWindow(QMainWindow):
         self.resize(1300, 950)
         self._build_ui()
         self.refresh_token()
+        if legacy_warning():
+            self.say("⚠ " + legacy_warning())
         if pdfs:
             self.set_files(pdfs)
 
@@ -288,6 +306,8 @@ class MainWindow(QMainWindow):
         self.token_label.setWordWrap(True)
         b = QPushButton("Refresh (no password/PIN used)")
         b.clicked.connect(self.refresh_token)
+        self.forget_btn = QPushButton("Forget stored password…")
+        self.forget_btn.clicked.connect(self.forget_secret)
         row = QHBoxLayout()
         row.addWidget(QLabel("Unlock with:"))
         self.secret_type = QComboBox()
@@ -297,7 +317,10 @@ class MainWindow(QMainWindow):
         row.addWidget(self.secret_type, 1)
         gl.addWidget(self.token_label)
         gl.addLayout(row)
-        gl.addWidget(b)
+        row2 = QHBoxLayout()
+        row2.addWidget(b)
+        row2.addWidget(self.forget_btn)
+        gl.addLayout(row2)
         sv.addWidget(g)
 
         self.files_box = g = QGroupBox("Files")
@@ -383,12 +406,30 @@ class MainWindow(QMainWindow):
             txt = f"<b>{t.signer_name}</b><br>{t.certificate.issuer.native.get('common_name', '')}<br>{st.describe()}"
             if st.count_low or st.locked:
                 txt = f"<span style='color:#c00'>{txt}</span>"
+            from . import secretstore
+            stored = secretstore.status(secretstore.TokenId.of(t))
+            txt += f"<br>Stored: {stored}"
+            if secretstore.plaintext_present():
+                txt += "<br><span style='color:#c00'>Plain-text password in credentials.ini (encrypted at next signing).</span>"
             if FAILURE_MARKER.exists():
                 txt += "<br><span style='color:#c00'>Stored password/PIN disabled after a rejected attempt.</span>"
             self.token_label.setText(txt)
             t.close()
         except Exception as e:  # noqa: BLE001
             self.token_label.setText(f"<span style='color:#c00'>{e}</span>")
+
+    def forget_secret(self):
+        from . import secretstore
+        if QMessageBox.question(self, "Forget stored password",
+                                "Remove the stored (encrypted) password/PIN? You will be asked for it "
+                                "at the next signing and can store it again.") != QMessageBox.Yes:
+            return
+        done = secretstore.reset()
+        if secretstore.plaintext_present():
+            secretstore.remove_plaintext()
+            done.append("plain-text password/PIN removed")
+        self.say("Reset: " + ("; ".join(done) if done else "nothing was stored"))
+        self.refresh_token()
 
     # ---- document
     def choose_pdf(self):

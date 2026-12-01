@@ -22,7 +22,7 @@ Greek **APED/ERMIS qualified signature certificate**. It should work with any to
   certificate chain and OCSP/CRL embedded for long-term validation. The issuer chain is fetched
   automatically via AIA.
 * Unlock with a **password** (alphanumeric, e.g. SafeNet's "Token Password") or a **numeric PIN**,
-  typed in or stored in a protected `credentials.ini`.
+  typed in or stored **encrypted and bound to the token** (key in the desktop keyring).
 * **Lockout protection** (see below).
 * Visible stamp with a Unicode font, so Greek and other scripts work.
 * Existing signatures stay valid (incremental update). The original file is never overwritten.
@@ -53,8 +53,9 @@ Qualified signature keys often **lock permanently** after 3 wrong tries. pdfsign
 * uses the **stored** secret only while the counter is full. After a failure you must type it yourself;
 * refuses a typed secret when **one try is left** (unless you pass `--allow-final-try`);
 * makes **one login attempt per run** and never retries automatically;
-* writes `.pin_failure.lock` after a rejection, which disables the stored secret until you fix it
-  and delete the file;
+* stores a typed password only after the token accepted it;
+* writes `.pin_failure.lock` after a rejection, which disables the stored secret until you type the
+  correct one or run `./pdfsign reset-password`;
 * checks the format locally (length within the token's limits, ASCII only, digits only in PIN mode,
   never empty);
 * disables OpenSC PIN-pad mode (`opensc-pdfsign.conf`). Some tokens falsely advertise a PIN pad,
@@ -85,7 +86,7 @@ Python packages (`requirements.txt`): pyHanko, pyhanko-certvalidator, PyKCS11, P
 git clone https://github.com/deligeohome/pdfsign.git
 cd pdfsign
 ./install.sh        # checks the system packages, creates ~/.local/share/pdfsign/venv,
-                    # credentials.ini (mode 600) and a "PDF Sign" menu entry
+                    # ~/.local/share/pdfsign/credentials.ini (mode 600) and a "PDF Sign" menu entry
 ./pdfsign info      # shows token, certificate and retry counter; never uses the secret
 ```
 
@@ -110,15 +111,30 @@ cd pdfsign
 | `[autolocate] box_width/height` | `160` / `50` | size of a proposed new box |
 | `[autolocate] merge_gap` | `200` | side-by-side places closer than this share one signature (0 = off) |
 
-`credentials.ini` (git-ignored; must be `chmod 600`; or point `$PDFSIGN_CREDENTIALS` elsewhere):
-```ini
-[token]
-signature_password = My#Pass9
-signature_pin =
-```
-Fill in `signature_password` for `secret_type = password`, or `signature_pin` (digits) for
-`secret_type = pin`. Leave both empty to be asked every time. Storing the secret is a
-convenience/security trade-off: anyone who can read the file and has the token can sign.
+`~/.local/share/pdfsign/credentials.ini` (outside the program folder, so it is never committed or
+synced with the code; must be `chmod 600`; or point `$PDFSIGN_CREDENTIALS` elsewhere). Older versions
+kept it in the program folder: it is still read from there with a warning, and `./install.sh` moves it.
+`./pdfsign info` shows which file is used.
+
+### Stored password (encrypted, bound to your token)
+You never write the password into the file. At the first signing pdfsign asks for it and offers
+*Remember for this token*. Only after the token has **accepted** it (a typo is never stored),
+it is saved in the `[stored_secret]` section of `credentials.ini`:
+
+* encrypted with **AES-256-GCM**; the random key is kept in your **desktop keyring** (GNOME Keyring /
+  KWallet via the Secret Service, unlocked by your login). The file alone is useless;
+* **bound to the token**: its serial number and certificate fingerprint are part of the encryption,
+  so the stored password is never sent to another token (you are asked instead);
+* without a desktop keyring (e.g. a headless machine) the key is derived from `/etc/machine-id` and
+  the token identity. That only protects a copy of the file taken elsewhere; `./pdfsign info` says
+  which kind is in use;
+* a token password cannot be stored as a one-way *hash*: the token needs the password itself at
+  every login.
+
+Forget it with `./pdfsign reset-password` (GUI: *Forget stored password…*); you are asked again at
+the next signing. Plain-text `signature_password` / `signature_pin` lines from older versions are
+still used once, then encrypted and removed. Storing the password remains a convenience trade-off:
+anyone logged in as you, with the token plugged in, can sign.
 
 ## Auto-location of the signature place
 
@@ -181,6 +197,7 @@ with one password entry. Signed copies are saved next to the originals as `<name
 ./pdfsign sign doc.pdf --field Signature1                 # fill an existing empty field
 ./pdfsign sign doc.pdf --page 1 --box 350,50,560,120 --reason "Approved" --location "Heraklion"
 ./pdfsign sign doc.pdf --invisible --ask                  # ignore stored secret, prompt
+./pdfsign reset-password                                  # forget the stored password
 ./pdfsign sign doc.pdf --invisible --secret-type pin      # unlock with a numeric PIN this time
 ./pdfsign verify doc_MP.pdf
 
@@ -216,7 +233,7 @@ that already carries the suffix is not suffixed twice, and existing files get `-
 | `install.sh` | requirement check and user-level install |
 | `requirements.txt` | Python dependencies |
 | `config.ini` | settings |
-| `credentials.ini.example` | template for the git-ignored `credentials.ini` |
+| `credentials.ini.example` | template for `~/.local/share/pdfsign/credentials.ini` |
 | `opensc-pdfsign.conf` | OpenSC override (PIN pad off), used only by pdfsign |
 | `pdfsign_app/token.py` | PKCS#11 access and lockout protection |
 | `pdfsign_app/signing.py` | PAdES signing, TSA, LTV, verification (pyHanko) |

@@ -3,7 +3,7 @@
 #  1. checks the system smart-card stack (pcscd + CCID driver + OpenSC) and tells you
 #     the one-time package command if something is missing;
 #  2. creates a Python virtualenv in ~/.local/share/pdfsign/venv and installs requirements.txt;
-#  3. creates credentials.ini (mode 600, git-ignored) and a desktop menu entry.
+#  3. creates ~/.local/share/pdfsign/credentials.ini (mode 600) and a desktop menu entry.
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 VENV="${PDFSIGN_VENV:-$HOME/.local/share/pdfsign/venv}"
@@ -71,13 +71,21 @@ if ! "$VENV/bin/python" -c 'import PyQt5.QtWidgets' 2>/dev/null; then
   echo "System PyQt5 not found - installing PyQt5 from PyPI"
   "$VENV/bin/python" -m pip install -q "PyQt5>=5.15"
 fi
-"$VENV/bin/python" -c 'import pyhanko, PyKCS11, pymupdf, PyQt5.QtWidgets' && ok "Python packages"
+"$VENV/bin/python" -c 'import pyhanko, PyKCS11, pymupdf, keyring, PyQt5.QtWidgets' && ok "Python packages"
 
 # --- user files ----------------------------------------------------------------------
-if [ ! -e "$HERE/credentials.ini" ]; then
-  install -m 600 "$HERE/credentials.ini.example" "$HERE/credentials.ini"
-  ok "created credentials.ini (mode 600, git-ignored)"
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/pdfsign"
+mkdir -p "$DATA" && chmod 700 "$DATA"
+if [ -e "$HERE/credentials.ini" ] && [ ! -e "$DATA/credentials.ini" ]; then
+  mv "$HERE/credentials.ini" "$DATA/credentials.ini"        # older versions kept it here
+  chmod 600 "$DATA/credentials.ini"
+  ok "moved credentials.ini to $DATA/"
+  [ -e "$HERE/.pin_failure.lock" ] && mv "$HERE/.pin_failure.lock" "$DATA/"
+elif [ ! -e "$DATA/credentials.ini" ]; then
+  install -m 600 "$HERE/credentials.ini.example" "$DATA/credentials.ini"
+  ok "created $DATA/credentials.ini (mode 600)"
 fi
+[ -e "$HERE/credentials.ini" ] && bad "credentials.ini also exists in $HERE - remove it (the copy in $DATA is used)" || true
 chmod +x "$HERE/pdfsign"
 
 mkdir -p "$HOME/.local/share/applications"

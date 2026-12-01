@@ -17,9 +17,32 @@ from pathlib import Path
 from . import APP_DIR
 
 CONFIG_FILE = APP_DIR / "config.ini"
-# Secret file next to the program (git-ignored). Override with $PDFSIGN_CREDENTIALS.
-CREDENTIALS_FILE = Path(os.environ.get("PDFSIGN_CREDENTIALS", APP_DIR / "credentials.ini"))
-STATE_DIR = CREDENTIALS_FILE.parent
+# Private per-user data (credentials, failure marker): ~/.local/share/pdfsign, outside the
+# program folder, so it is never synced or committed along with the code.
+USER_DIR = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "pdfsign"
+LEGACY_CREDENTIALS = APP_DIR / "credentials.ini"      # location used by older versions
+
+
+def _credentials_path() -> Path:
+    if os.environ.get("PDFSIGN_CREDENTIALS"):
+        return Path(os.environ["PDFSIGN_CREDENTIALS"]).expanduser()
+    new = USER_DIR / "credentials.ini"
+    if not new.exists() and LEGACY_CREDENTIALS.exists():
+        return LEGACY_CREDENTIALS                      # still works, but see legacy_warning()
+    return new
+
+
+CREDENTIALS_FILE = _credentials_path()
+STATE_DIR = CREDENTIALS_FILE.parent if CREDENTIALS_FILE != LEGACY_CREDENTIALS else USER_DIR
+
+
+def legacy_warning() -> str | None:
+    """Advice when credentials.ini still sits in the program folder."""
+    if CREDENTIALS_FILE == LEGACY_CREDENTIALS:
+        return (f"credentials.ini is still in the program folder ({LEGACY_CREDENTIALS}). "
+                f"Move it to {USER_DIR}/ (run ./install.sh, or: mkdir -p -m 700 {USER_DIR} && "
+                f"mv {LEGACY_CREDENTIALS} {USER_DIR}/).")
+    return None
 # Written after a rejected secret. While it exists the stored secret is never used again,
 # so a wrong value in credentials.ini can cost at most ONE try, not three.
 FAILURE_MARKER = STATE_DIR / ".pin_failure.lock"

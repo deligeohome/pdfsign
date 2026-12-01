@@ -8,15 +8,16 @@ import sys
 from pathlib import Path
 
 from .autolocate import LocateOptions, find_locations, select
-from .config import FAILURE_MARKER, ConfigError, load_settings, read_identities
+from .config import (CREDENTIALS_FILE, FAILURE_MARKER, ConfigError, legacy_warning, load_settings,
+                     read_identities)
 from .signing import (SignRequest, default_output, fetch_chain, list_signature_fields,
                       output_suffix, verify_pdf)
 from .token import PinState, Token, TokenError
 from .workflow import Cancelled, Job, sign_batch
 
 
-def _make_prompt(word: str):
-    def _prompt(state: PinState, note: str | None) -> str | None:
+def _make_prompt(word: str, offer_remember: bool = True):
+    def _prompt(state: PinState, note: str | None):
         if note:
             print(f"[!] {note}", file=sys.stderr)
         print(f"[i] {state.describe()}", file=sys.stderr)
@@ -25,12 +26,21 @@ def _make_prompt(word: str):
                   "key closer to PERMANENT lock.", file=sys.stderr)
             if input("    Type YES to continue: ").strip() != "YES":
                 return None
-        return getpass.getpass(f"Digital Signature {word} (hidden): ") or None
+        secret = getpass.getpass(f"Digital Signature {word} (hidden): ") or None
+        if not secret or not offer_remember or not sys.stdin.isatty():
+            return secret
+        ans = input(f"Remember the {word} for this token (stored encrypted)? [Y/n] ").strip().lower()
+        return secret, ans[:1] != "n"
     return _prompt
 
 
 def cmd_info(args, s):
+    from . import secretstore
+    print(f"Credentials : {CREDENTIALS_FILE}{'' if CREDENTIALS_FILE.exists() else '  (not present)'}")
+    if secretstore.plaintext_present():
+        print("[!] credentials.ini holds a PLAIN-TEXT password/PIN; it is encrypted at the next signing.")
     t = Token.from_settings(s)
+    print(f"Stored      : {secretstore.status(secretstore.TokenId.of(t))}")
     c = t.certificate
     print(f"Slot        : {t.slot}  [{t.slot_label}]")
     print(f"Signer      : {c.subject.human_friendly}")
@@ -187,7 +197,7 @@ def cmd_sign(args, s):
         sys.exit("Nothing to sign.")
     if batch and not args.yes and input(f"Sign {len(jobs)} file(s) now? [y/N] ").strip().lower()[:1] != "y":
         raise Cancelled("Cancelled - nothing was signed.")
-    results = sign_batch(jobs, s, _make_prompt(s.secret_word), allow_final_try=args.allow_final_try,
+    results = sign_batch(jobs, s, _make_prompt(s.secret_word, not args.no_remember), allow_final_try=args.allow_final_try,
                          use_stored_pin=not args.ask, stop_on_error=not batch)
     if batch:
         print("\nSummary:")
@@ -198,6 +208,16 @@ def cmd_sign(args, s):
             print(f"  skip   {f.name}")
         if any(r.error for r in results):
             sys.exit(1)
+
+
+def cmd_reset(args, s):
+    from . import secretstore
+    done = secretstore.reset()
+    if secretstore.plaintext_present():
+        secretstore.remove_plaintext()
+        done.append("plain-text password/PIN removed from credentials.ini")
+    print("\n".join(done) if done else "No stored password/PIN - nothing to reset.")
+    print("You will be asked for it at the next signing (and can store it again).")
 
 
 def cmd_verify(args, s):
@@ -238,8 +258,12 @@ def main(argv=None):
                    help="ignore credentials.ini, prompt for the password/PIN")
     a.add_argument("--secret-type", choices=["password", "pin"],
                    help="override config.ini: unlock with a password (default) or a numeric PIN")
+    a.add_argument("--no-remember", action="store_true",
+                   help="do not offer to store the typed password/PIN")
     a.add_argument("--allow-final-try", action="store_true",
                    help="permit a typed secret when only ONE try is left (dangerous)")
+    sub.add_parser("reset-password", aliases=["forget"],
+                   help="forget the stored (encrypted) password/PIN; you are asked again next time")
     a = sub.add_parser("verify", help="validate signatures in a PDF")
     a.add_argument("pdf")
     a.add_argument("--no-token", action="store_true", help="don't read the CA chain via the token")
@@ -248,10 +272,12 @@ def main(argv=None):
     if args.cmd in (None, "gui"):
         from .gui import run_gui
         return run_gui(getattr(args, "pdf", None) or None)
+    if legacy_warning():
+        print(f"[!] {legacy_warning()}", file=sys.stderr)
     try:
         s = load_settings()
         {"info": cmd_info, "fields": cmd_fields, "locate": cmd_locate, "sign": cmd_sign,
-         "verify": cmd_verify}[args.cmd](args, s)
+         "verify": cmd_verify, "reset-password": cmd_reset, "forget": cmd_reset}[args.cmd](args, s)
     except (Cancelled, ConfigError, TokenError, ValueError) as e:
         sys.exit(f"Error: {e}")
 
