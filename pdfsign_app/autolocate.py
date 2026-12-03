@@ -274,24 +274,40 @@ def _place_box(page, anchor: pymupdf.Rect, words: list[_Word], taken: list[pymup
         top = max(blockers) + 2
         if above.y1 - top >= 28:
             cands[0] = pymupdf.Rect(above.x0, top, above.x1, above.y1)
-    # Above/below boxes: stay inside the identity's column - do not reach into the text of a
-    # neighbouring name on the same line (multi-column signature blocks).
+    # Other people's signature areas: in a multi-column signature block the neighbouring name /
+    # role on the same line owns everything past the halfway point. No box may reach into it.
     same_line = [t for t in text if min(t.y1, anchor.y1) - max(t.y0, anchor.y0) > 0]
     left = max((t.x1 for t in same_line if t.x1 <= anchor.x0), default=None)
     right = min((t.x0 for t in same_line if t.x0 >= anchor.x1), default=None)
-    for i in (0, 2):
-        c = cands[i]
-        # split the gap to a neighbour halfway, so adjacent signature boxes never collide
-        x0 = max(c.x0, (left + anchor.x0) / 2 + 2) if left is not None else c.x0
-        x1 = min(c.x1, (anchor.x1 + right) / 2 - 2) if right is not None else c.x1
-        if x1 - x0 >= 60:
+    col_x0 = (left + anchor.x0) / 2 + 2 if left is not None else -math.inf
+    col_x1 = (anchor.x1 + right) / 2 - 2 if right is not None else math.inf
+    # "Below" means below the whole stack of lines under the name (e.g. "Date: ___",
+    # "Signature: ___"), not on top of them.
+    bottom, lh = anchor.y1, max(anchor.height, 6)
+    grew = True
+    while grew:
+        grew = False
+        for t in text:
+            if bottom - 1 < t.y0 <= bottom + 1.8 * lh and t.x1 > max(anchor.x0 - 30, col_x0) \
+                    and t.x0 < min(anchor.x1 + 30, col_x1) and t.y1 > bottom:
+                bottom, grew = t.y1, True
+    if bottom > anchor.y1:
+        c = cands[2]
+        cands[2] = pymupdf.Rect(c.x0, bottom + 4, c.x1, bottom + 4 + h)
+    fallback = cands[0]                        # used only if every candidate is excluded
+    for i, c in enumerate(cands):
+        x0, x1 = max(c.x0, col_x0), min(c.x1, col_x1)
+        if x1 - x0 < min(w, 90):
+            cands[i] = None                    # would intrude into someone else's area
+        elif (x0, x1) != (c.x0, c.x1):
             cands[i] = pymupdf.Rect(x0, c.y0, x1, c.y1)
     # Side boxes: fit between the text / table rules above and below the identity text.
     for i in (1, 3):
-        cands[i] = _fit_vertical(cands[i], cy, text + list(hlines))
-    best, best_score, best_i = cands[0], math.inf, 0
+        if cands[i] is not None:
+            cands[i] = _fit_vertical(cands[i], cy, text + list(hlines))
+    best, best_score, best_i = next((c for c in cands if c is not None), fallback), math.inf, 0
     for i, c in enumerate(cands):
-        if not area.contains(c) or any(not (c & t).is_empty for t in taken):
+        if c is None or not area.contains(c) or any(not (c & t).is_empty for t in taken):
             continue
         overlap = sum((c & t).get_area() for t in text if not (c & t).is_empty)
         score = overlap + i * 1.0

@@ -158,6 +158,9 @@ with initials (`Jane Doe` finds `DOE JANE`, `J. Doe` and `Doe J.`). For each pla
 
 A field or box only belongs to your text if it is **beside** it or **above/below** it, never diagonal.
 A diagonal box is typically the slot of the next label, e.g. the director's box under the requester's.
+A proposed box also never reaches into **another signer's area**: in a multi-column signature block,
+everything past the halfway point to the neighbouring name or role on the same line is theirs.
+"Below" means below the whole block under your name (e.g. its *Date: ___* and *Signature: ___* lines).
 
 * `names` are primary, **per page**. On a page showing your name, a role only counts when it sits
   right next to that name, so a role shared with other signers (e.g. "Member") is not mistaken for yours.
